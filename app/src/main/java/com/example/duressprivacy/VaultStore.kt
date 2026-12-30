@@ -9,10 +9,14 @@ import android.security.keystore.KeyProperties
 import com.example.duressprivacy.VaultCrypto.toHex
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
 import javax.crypto.CipherOutputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,6 +27,7 @@ data class VaultItem(
     val sizeBytes: Long,
     val encryptedBytes: Long,
     val addedAtMillis: Long,
+    val mimeType: String,
     val file: File
 )
 
@@ -125,6 +130,7 @@ class VaultStore(context: Context) {
         }
 
         val displayName = queryDisplayName(contentResolver, uri)
+        val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
         val id = UUID.randomUUID().toString()
         val tempFile = File(dir, "$id.tmp")
         val destination = File(dir, "$id.vault")
@@ -172,6 +178,7 @@ class VaultStore(context: Context) {
             val addedAt = System.currentTimeMillis()
             prefs.edit()
                 .putString("name_$id", displayName)
+                .putString("mime_$id", mimeType)
                 .putLong("size_$id", totalPlainBytes)
                 .putLong("added_$id", addedAt)
                 .commit()
@@ -182,6 +189,7 @@ class VaultStore(context: Context) {
                 sizeBytes = totalPlainBytes,
                 encryptedBytes = destination.length(),
                 addedAtMillis = addedAt,
+                mimeType = mimeType,
                 file = destination
             )
         } catch (e: Exception) {
@@ -201,17 +209,69 @@ class VaultStore(context: Context) {
                 val name = prefs.getString("name_$id", "Encrypted file") ?: "Encrypted file"
                 val size = if (prefs.contains("size_$id")) prefs.getLong("size_$id", file.length()) else file.length()
                 val added = if (prefs.contains("added_$id")) prefs.getLong("added_$id", file.lastModified()) else file.lastModified()
+                val mime = prefs.getString("mime_$id", "application/octet-stream") ?: "application/octet-stream"
                 VaultItem(
                     id = id,
                     name = name,
                     sizeBytes = size,
                     encryptedBytes = file.length(),
                     addedAtMillis = added,
+                    mimeType = mime,
                     file = file
                 )
             }
             ?.sortedByDescending { it.addedAtMillis }
             ?: emptyList()
+    }
+
+    /**
+     * Decrypts one vault item to a caller-owned output stream. The GCM tag is
+     * checked when the encrypted stream reaches EOF; failures are propagated.
+     */
+    private fun decryptToOutput(item: VaultItem, output: OutputStream) {
+        FileInputStream(item.file).use { raw ->
+            val version = raw.read()
+            val ivLength = raw.read()
+            if (version != VaultCrypto.VAULT_FORMAT_VERSION.toInt() || ivLength !in 1..32) {
+                throw IOException("Unsupported or damaged vault file")
+            }
+            val iv = ByteArray(ivLength)
+            var offset = 0
+            while (offset < iv.size) {
+                val count = raw.read(iv, offset, iv.size - offset)
+                if (count <= 0) throw IOException("Incomplete vault header")
+                offset += count
+            }
+            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+            CipherInputStream(raw, cipher).use { decrypted ->
+                val buffer = ByteArray(IO_BUFFER_SIZE)
+                while (true) {
+                    val count = decrypted.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                output.flush()
+                buffer.fill(0)
+            }
+            iv.fill(0)
+        }
+    }
+
+    fun decryptItemToFile(item: VaultItem, destination: File) {
+        destination.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw IOException("Cannot create preview folder") }
+        try {
+            FileOutputStream(destination).use { output -> decryptToOutput(item, output); output.fd.sync() }
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
+        }
+    }
+
+    fun exportItem(contentResolver: ContentResolver, item: VaultItem, destination: Uri) {
+        val output = contentResolver.openOutputStream(destination, "w")
+            ?: throw IOException("Cannot open destination for writing")
+        output.use { decryptToOutput(item, it) }
     }
 
     fun getVaultSummary(): VaultSummary {
@@ -227,6 +287,7 @@ class VaultStore(context: Context) {
         if (deleted) {
             prefs.edit()
                 .remove("name_${item.id}")
+                .remove("mime_${item.id}")
                 .remove("size_${item.id}")
                 .remove("added_${item.id}")
                 .commit()
