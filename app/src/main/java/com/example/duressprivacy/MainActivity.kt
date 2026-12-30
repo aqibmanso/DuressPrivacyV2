@@ -287,7 +287,7 @@ class MainActivity : Activity() {
         addCenteredHeader(
             root,
             R.drawable.ic_shield_lock,
-            eyebrow = "DURESS PRIVACY  •  V2.0",
+            eyebrow = "DURESS PRIVACY  •  V2.1",
             title = "Create Secure Vault",
             subtitle = "Set two different numeric PINs. Keep your emergency duress PIN private."
         )
