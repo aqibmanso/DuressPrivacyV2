@@ -797,6 +797,44 @@ class MainActivity : Activity() {
             startActivity(Intent(this, EmergencySosActivity::class.java))
         }, matchWrap(bottomMarginDp = 14, context = this))
 
+        // Optional screen-wake companion. Android only permits a notification here;
+        // ordinary apps cannot launch over the secure keyguard on every screen wake.
+        val wakeEnabled = getSharedPreferences("wake_companion", Context.MODE_PRIVATE)
+            .getBoolean("enabled", false)
+        val wakeCard = makeCard(this, paddingDp = 16)
+        wakeCard.addView(TextView(this).apply {
+            text = "SCREEN-WAKE COMPANION"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.accent)
+        }, matchWrap(bottomMarginDp = 8, context = this))
+        wakeCard.addView(TextView(this).apply {
+            text = "When enabled, a small ongoing notification keeps the companion active. When the display turns on, Duress Privacy posts a notification you can tap to open its PIN screen. Android does not allow this app to replace or appear over the secure system lock screen."
+            textSize = 13f
+            setTextColor(VaultPalette.textSecondary)
+            setLineSpacing(0f, 1.2f)
+        }, matchWrap(bottomMarginDp = 12, context = this))
+        wakeCard.addView(if (wakeEnabled) {
+            makeSecondaryButton(this, "Disable Screen-Wake Companion") {
+                stopService(Intent(this, WakeCompanionService::class.java))
+                getSharedPreferences("wake_companion", Context.MODE_PRIVATE)
+                    .edit().putBoolean("enabled", false).apply()
+                showSettings()
+            }
+        } else {
+            makePrimaryButton(this, "Enable Screen-Wake Companion") {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_WAKE_NOTIFICATIONS)
+                } else {
+                    startWakeCompanion()
+                }
+            }
+        }, matchWrap())
+        root.addView(wakeCard, matchWrap(bottomMarginDp = 14, context = this))
+
         // Device Owner & Full Wipe card
         val wipeCard = makeCard(this, paddingDp = 16)
         wipeCard.addView(TextView(this).apply {
@@ -946,6 +984,35 @@ class MainActivity : Activity() {
         root.addView(limCard, matchWrap())
 
         setContentView(scroll)
+    }
+
+    private fun startWakeCompanion() {
+        val intent = Intent(this, WakeCompanionService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+            getSharedPreferences("wake_companion", Context.MODE_PRIVATE)
+                .edit().putBoolean("enabled", true).apply()
+            toast("Screen-wake companion enabled. It shows a notification, not an overlay.")
+            showSettings()
+        } catch (_: Exception) {
+            toast("Could not start the companion. Check notification permission and try again.")
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_WAKE_NOTIFICATIONS) {
+            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                startWakeCompanion()
+            } else {
+                toast("Notification permission is required for the screen-wake companion.")
+            }
+        }
     }
 
     private fun showChangePins() {
@@ -1178,7 +1245,7 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     companion object {
-        private const val PICK_FILE_REQUEST = 4102
+        private const val REQUEST_WAKE_NOTIFICATIONS = 4103\n        private const val PICK_FILE_REQUEST = 4102
         private const val CRASH_PREFS_NAME = "duress_crash_log"
         private const val KEY_LAST_CRASH = "last_crash"
 
