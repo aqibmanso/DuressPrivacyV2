@@ -397,44 +397,92 @@ class MainActivity : Activity() {
     private fun showLogin() {
         currentScreen = Screen.LOGIN
         isUnlocked = false
-        val (scroll, root) = makeScrollableRoot(centerVertically = true)
 
+        val (scroll, root) = makeScrollableRoot(centerVertically = true)
         addCenteredHeader(
             root,
             R.drawable.ic_lock,
             eyebrow = "DURESS PRIVACY",
-            title = "Unlock Vault",
-            subtitle = "Enter your numeric PIN to continue."
+            title = "Secure Lock Screen",
+            subtitle = "Enter your PIN to continue."
         )
 
         val card = makeCard(this, paddingDp = 18)
-        card.addView(makeFieldLabel(this, "PIN"), matchWrap())
-        val pinField = makePinField(this, "Enter PIN", EditorInfo.IME_ACTION_DONE)
-        card.addView(pinField, matchWrap())
+        val pinDisplay = TextView(this).apply {
+            text = "Enter PIN"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            letterSpacing = 0.28f
+            setTextColor(VaultPalette.textPrimary)
+            setPadding(0, dp(18), 0, dp(18))
+            contentDescription = "PIN entry"
+        }
+        card.addView(pinDisplay, matchWrap())
 
         val errorView = makeInlineError()
-        card.addView(errorView, matchWrap(topMarginDp = 12, context = this))
-
+        card.addView(errorView, matchWrap(topMarginDp = 8, context = this))
         val progressRow = makeProgressRow("Verifying PIN…")
         card.addView(progressRow, matchWrap(topMarginDp = 8, context = this))
 
+        val pin = StringBuilder()
+        val keypadButtons = mutableListOf<Button>()
         lateinit var unlockBtn: Button
+
+        fun refreshPinDisplay() {
+            pinDisplay.text = if (pin.isEmpty()) "Enter PIN" else "• ".repeat(pin.length).trim()
+            pinDisplay.contentDescription = "${pin.length} digits entered"
+        }
+
+        fun addKeyRow(parent: LinearLayout, labels: List<String>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            labels.forEach { label ->
+                val key = Button(this).apply {
+                    text = label
+                    isAllCaps = false
+                    textSize = 20f
+                    setTextColor(VaultPalette.textPrimary)
+                    background = roundedDrawable(this@MainActivity, VaultPalette.surface, 14, VaultPalette.border)
+                    setOnClickListener {
+                        when (label) {
+                            "⌫" -> if (pin.isNotEmpty()) pin.deleteCharAt(pin.length - 1)
+                            "Clear" -> pin.clear()
+                            else -> if (pin.length < VaultCrypto.MAX_PIN_LENGTH && label.length == 1 && label[0].isDigit()) pin.append(label)
+                        }
+                        refreshPinDisplay()
+                        errorView.visibility = View.GONE
+                    }
+                }
+                keypadButtons += key
+                row.addView(key, LinearLayout.LayoutParams(0, dp(54), 1f).apply {
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                })
+            }
+            parent.addView(row, matchWrap())
+        }
+
+        addKeyRow(card, listOf("1", "2", "3"))
+        addKeyRow(card, listOf("4", "5", "6"))
+        addKeyRow(card, listOf("7", "8", "9"))
+        addKeyRow(card, listOf("Clear", "0", "⌫"))
+
         val unlockAction = {
             if (!isBusy) {
-                val raw = pinField.text.toString()
-                if (raw.isEmpty()) {
-                    errorView.text = "Enter your PIN."
+                val raw = pin.toString()
+                if (!VaultCrypto.isValidPinFormat(raw)) {
+                    errorView.text = "Enter a PIN of 6–32 digits."
                     errorView.visibility = View.VISIBLE
                 } else {
-                    hideKeyboard()
                     errorView.visibility = View.GONE
                     isBusy = true
                     unlockBtn.isEnabled = false
-                    pinField.isEnabled = false
+                    keypadButtons.forEach { it.isEnabled = false }
                     progressRow.visibility = View.VISIBLE
-
                     val chars = raw.toCharArray()
-                    pinField.text.clear()
+                    pin.clear()
+                    refreshPinDisplay()
                     worker.execute {
                         val result = vaultStore.verifyUnlockPin(chars)
                         runOnUiSafe {
@@ -447,7 +495,7 @@ class MainActivity : Activity() {
                                 }
                                 UnlockResult.INVALID -> {
                                     unlockBtn.isEnabled = true
-                                    pinField.isEnabled = true
+                                    keypadButtons.forEach { it.isEnabled = true }
                                     progressRow.visibility = View.GONE
                                     errorView.text = "Incorrect PIN"
                                     errorView.visibility = View.VISIBLE
@@ -459,28 +507,17 @@ class MainActivity : Activity() {
             }
         }
 
-        unlockBtn = makePrimaryButton(this, "Unlock Vault", unlockAction)
-        pinField.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                unlockAction()
-                true
-            } else {
-                false
-            }
-        }
-        card.addView(unlockBtn, matchWrap(topMarginDp = 14, context = this))
+        unlockBtn = makePrimaryButton(this, "Unlock", unlockAction)
+        card.addView(unlockBtn, matchWrap(topMarginDp = 12, context = this))
         root.addView(card, matchWrap())
 
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        root.addView(TextView(this).apply {
+            text = "Your Android system lock remains active. This companion screen protects access to the Duress Privacy vault."
+            textSize = 12f
             gravity = Gravity.CENTER
-        }
-        chipRow.addView(makeBadge(this, "AES-256-GCM", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
-        chipRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
-        chipRow.addView(makeBadge(this, "PBKDF2 310K", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
-        chipRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
-        chipRow.addView(makeBadge(this, "OFFLINE ONLY", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
-        root.addView(chipRow, matchWrap(topMarginDp = 18, context = this))
+            setTextColor(VaultPalette.textMuted)
+            setPadding(dp(12), dp(14), dp(12), 0)
+        }, matchWrap())
 
         setContentView(scroll)
     }
