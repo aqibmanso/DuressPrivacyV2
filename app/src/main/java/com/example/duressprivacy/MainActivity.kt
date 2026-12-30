@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,7 +27,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.VideoView
+import android.widget.MediaController
 import android.widget.Toast
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.ExecutorService
@@ -51,6 +55,9 @@ class MainActivity : Activity() {
     private var isUnlocked: Boolean = false
     private var isPickingFile: Boolean = false
     private var isBusy: Boolean = false
+    private var busyMessage: String = "Encrypting files…"
+    private var pendingExportItem: VaultItem? = null
+    private var activePreviewFile: File? = null
 
     private var defaultCrashHandler: Thread.UncaughtExceptionHandler? = null
 
@@ -159,6 +166,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         if (isUnlocked && !isPickingFile && !isChangingConfigurations) {
+            clearPreviewCache()
             isUnlocked = false
             if (vaultStore.isInitialized()) {
                 showLogin()
@@ -525,24 +533,16 @@ class MainActivity : Activity() {
     private fun showVault() {
         currentScreen = Screen.VAULT
         val (scroll, root) = makeScrollableRoot(centerVertically = false)
-
         val items = vaultStore.listVaultItems()
         val totalEncrypted = items.sumOf { it.encryptedBytes }
-        val summaryText = if (items.isEmpty()) {
-            "No encrypted files stored yet"
-        } else {
-            val noun = if (items.size == 1) "file" else "files"
-            "${items.size} $noun  •  ${VaultCrypto.formatBytes(totalEncrypted)} encrypted"
-        }
+        val summaryText = if (items.isEmpty()) "No encrypted files stored yet" else
+            "${items.size} items  •  ${VaultCrypto.formatBytes(totalEncrypted)} encrypted"
 
-        // Top bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(TextView(this).apply {
             text = "PRIVATE VAULT"
             textSize = 11f
@@ -551,7 +551,7 @@ class MainActivity : Activity() {
             setTextColor(VaultPalette.accent)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Encrypted Files"
+            text = "Media & Files"
             textSize = 24f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(VaultPalette.textPrimary)
@@ -563,45 +563,40 @@ class MainActivity : Activity() {
         }, matchWrap(topMarginDp = 2, context = this))
         header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(makeSecondaryButton(this, "Lock") {
+            clearPreviewCache()
             isUnlocked = false
             showLogin()
         })
         root.addView(header, matchWrap(bottomMarginDp = 16, context = this))
 
-        // Action bar
-        val importBtn = makePrimaryButton(this, "＋  Import Private File") {
+        val importBtn = makePrimaryButton(this, "＋  Import Photos, Videos & Files") {
             if (!isBusy) chooseFile()
         }
         importBtn.isEnabled = !isBusy
         root.addView(importBtn, matchWrap(bottomMarginDp = 10, context = this))
-
-        root.addView(makeSecondaryButton(this, "Security Settings") {
-            showSettings()
-        }, matchWrap(bottomMarginDp = 14, context = this))
+        root.addView(makeSecondaryButton(this, "Security Settings") { showSettings() },
+            matchWrap(bottomMarginDp = 14, context = this))
 
         if (isBusy) {
             val busyCard = makeCard(this, paddingDp = 14)
-            val row = makeProgressRow("Encrypting file with AES-256-GCM…").apply {
+            busyCard.addView(makeProgressRow(busyMessage).apply {
                 visibility = View.VISIBLE
                 setPadding(0, 0, 0, 0)
-            }
-            busyCard.addView(row, matchWrap())
+            }, matchWrap())
             root.addView(busyCard, matchWrap(bottomMarginDp = 14, context = this))
         }
 
-        // Info note
         val noteCard = makeCard(this, paddingDp = 12).apply {
             background = roundedDrawable(this@MainActivity, VaultPalette.accentTint, radiusDp = 12, strokeColor = VaultPalette.accentStroke)
         }
         noteCard.addView(TextView(this).apply {
-            text = "Files are encrypted before saving inside app-private storage. File preview and export are intentionally excluded in v2.0."
+            text = "Imported items are encrypted with AES-256-GCM before being stored in app-private storage. Preview decrypts only to a temporary private cache and removes that copy when you close it or lock the vault. Export creates an ordinary unencrypted copy at the destination you choose."
             textSize = 12f
             setTextColor(VaultPalette.textSecondary)
             setLineSpacing(0f, 1.25f)
         })
         root.addView(noteCard, matchWrap(bottomMarginDp = 16, context = this))
 
-        // Status chips
         val wipeEnabled = vaultStore.isFullWipeEnabled()
         val isOwner = dpm.isDeviceOwnerApp(packageName)
         val statusLabel = when {
@@ -612,7 +607,6 @@ class MainActivity : Activity() {
         val statusBg = if (wipeEnabled && isOwner) VaultPalette.dangerBg else VaultPalette.surface
         val statusStroke = if (wipeEnabled && isOwner) VaultPalette.dangerStroke else VaultPalette.border
         val statusTextColor = if (wipeEnabled && isOwner) VaultPalette.dangerText else VaultPalette.textSecondary
-
         val metaRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -628,9 +622,7 @@ class MainActivity : Activity() {
         root.addView(metaRow, matchWrap(bottomMarginDp = 10, context = this))
 
         if (items.isEmpty()) {
-            val emptyCard = makeCard(this, paddingDp = 24).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
+            val emptyCard = makeCard(this, paddingDp = 24).apply { gravity = Gravity.CENTER_HORIZONTAL }
             emptyCard.addView(makeIconCircle(this, R.drawable.ic_file_lock, sizeDp = 52))
             emptyCard.addView(TextView(this).apply {
                 text = "Your vault is empty"
@@ -640,7 +632,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             }, matchWrap(topMarginDp = 14, context = this))
             emptyCard.addView(TextView(this).apply {
-                text = "Import documents, images, or notes to encrypt them with a non-exportable Android Keystore key."
+                text = "Select one or many photos, videos, PDFs, documents, audio files or other files. Each item is encrypted before it enters the vault."
                 textSize = 13f
                 setTextColor(VaultPalette.textSecondary)
                 gravity = Gravity.CENTER
@@ -655,19 +647,13 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-
                 row.addView(ImageView(this).apply {
-                    setImageResource(R.drawable.ic_file_lock)
+                    setImageResource(if (item.mimeType.startsWith("image/")) R.drawable.ic_file_lock else R.drawable.ic_file_lock)
                     imageTintList = ColorStateList.valueOf(VaultPalette.accent)
                     background = roundedDrawable(this@MainActivity, VaultPalette.accentTint, radiusDp = 10, strokeColor = VaultPalette.accentStroke)
                     setPadding(dp(9), dp(9), dp(9), dp(9))
-                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-                    marginEnd = dp(12)
-                })
-
-                val infoCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                }
+                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+                val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 infoCol.addView(TextView(this).apply {
                     text = item.name
                     textSize = 15f
@@ -676,30 +662,36 @@ class MainActivity : Activity() {
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                 })
-                val dateText = dateFormat.format(Date(item.addedAtMillis))
                 infoCol.addView(TextView(this).apply {
-                    text = "${VaultCrypto.formatBytes(item.sizeBytes)}  •  $dateText"
+                    text = "${VaultCrypto.formatBytes(item.sizeBytes)}  •  ${dateFormat.format(Date(item.addedAtMillis))}"
                     textSize = 12f
                     setTextColor(VaultPalette.textSecondary)
                 }, matchWrap(topMarginDp = 2, context = this))
                 infoCol.addView(TextView(this).apply {
-                    text = "AES-256-GCM encrypted"
-                    textSize = 11f
+                    text = "${item.mimeType}  •  AES-256-GCM"
+                    textSize = 10f
                     setTextColor(VaultPalette.successText)
+                    maxLines = 2
                 }, matchWrap(topMarginDp = 2, context = this))
-
-                row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(10)
-                })
-                row.addView(makeDangerButton(this, "Delete", compact = true) {
-                    confirmDelete(item)
-                })
-
+                row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 itemCard.addView(row, matchWrap())
+
+                val actions = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (item.mimeType.startsWith("image/") || item.mimeType.startsWith("video/")) {
+                    actions.addView(makeSecondaryButton(this, "Preview") { previewItem(item) },
+                        LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(5) })
+                }
+                actions.addView(makeSecondaryButton(this, "Export") { beginExport(item) },
+                    LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(5) })
+                actions.addView(makeDangerButton(this, "Delete", compact = true) { confirmDelete(item) },
+                    LinearLayout.LayoutParams(0, dp(44), 1f))
+                itemCard.addView(actions, matchWrap(topMarginDp = 12, context = this))
                 root.addView(itemCard, matchWrap(bottomMarginDp = 10, context = this))
             }
         }
-
         setContentView(scroll)
     }
 
@@ -723,6 +715,8 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         isPickingFile = true
         try {
@@ -734,30 +728,165 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun beginExport(item: VaultItem) {
+        if (!isUnlocked || isBusy) return
+        pendingExportItem = item
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = item.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_TITLE, item.name)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        isPickingFile = true
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, EXPORT_FILE_REQUEST)
+        } catch (_: Exception) {
+            isPickingFile = false
+            pendingExportItem = null
+            toast("No file save destination is available.")
+        }
+    }
+
+    private fun clearPreviewCache() {
+        activePreviewFile?.let { runCatching { it.delete() } }
+        activePreviewFile = null
+        runCatching { File(cacheDir, "vault_previews").deleteRecursively() }
+    }
+
+    private fun previewItem(item: VaultItem) {
+        if (!isUnlocked || isBusy) return
+        val previewDir = File(cacheDir, "vault_previews")
+        val extension = item.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(10)
+        val previewFile = File(previewDir, "${item.id}" + if (extension.isNotEmpty()) ".$extension" else ".preview")
+        isBusy = true
+        busyMessage = "Decrypting private preview…"
+        showVault()
+        worker.execute {
+            val result = runCatching { vaultStore.decryptItemToFile(item, previewFile) }
+            runOnUiSafe {
+                isBusy = false
+                busyMessage = "Encrypting files…"
+                if (result.isFailure || !isUnlocked) {
+                    previewFile.delete()
+                    if (isUnlocked) {
+                        toast("Could not preview this file. It may be damaged or unsupported.")
+                        showVault()
+                    }
+                    return@runOnUiSafe
+                }
+                activePreviewFile = previewFile
+                showMediaPreview(item, previewFile)
+            }
+        }
+    }
+
+    private fun showMediaPreview(item: VaultItem, file: File) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setBackgroundColor(VaultPalette.bg)
+        }
+        content.addView(TextView(this).apply {
+            text = item.name
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(VaultPalette.textPrimary)
+            maxLines = 2
+        }, matchWrap(bottomMarginDp = 10, context = this))
+
+        var video: VideoView? = null
+        if (item.mimeType.startsWith("image/")) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
+            val bitmap = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            if (bitmap == null) {
+                file.delete()
+                activePreviewFile = null
+                toast("This image format cannot be previewed.")
+                return
+            }
+            content.addView(ImageView(this).apply {
+                setImageBitmap(bitmap)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420)))
+        } else if (item.mimeType.startsWith("video/")) {
+            video = VideoView(this)
+            val controls = MediaController(this)
+            controls.setAnchorView(video)
+            video!!.setMediaController(controls)
+            video!!.setVideoPath(file.absolutePath)
+            content.addView(video, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setView(content)
+            .setPositiveButton("Close", null)
+            .create()
+        dialog.setOnDismissListener {
+            runCatching { video?.stopPlayback() }
+            runCatching { file.delete() }
+            if (activePreviewFile == file) activePreviewFile = null
+        }
+        dialog.show()
+        if (item.mimeType.startsWith("video/")) video?.start()
+    }
+
     @Deprecated("Legacy activity result used for broad Android compatibility without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_FILE_REQUEST) return
         isPickingFile = false
-        if (resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        if (!isUnlocked) {
-            showLogin()
+
+        if (requestCode == EXPORT_FILE_REQUEST) {
+            val item = pendingExportItem
+            pendingExportItem = null
+            val destination = if (resultCode == RESULT_OK) data?.data else null
+            if (item == null || destination == null || !isUnlocked) return
+            isBusy = true
+            busyMessage = "Decrypting and exporting…"
+            showVault()
+            worker.execute {
+                val result = runCatching { vaultStore.exportItem(contentResolver, item, destination) }
+                runOnUiSafe {
+                    isBusy = false
+                    busyMessage = "Encrypting files…"
+                    if (isUnlocked) {
+                        toast(if (result.isSuccess) "File exported to your chosen location. The exported copy is not encrypted." else "Export failed. The vault copy remains encrypted.")
+                        showVault()
+                    }
+                }
+            }
             return
         }
 
+        if (requestCode != PICK_FILE_REQUEST) return
+        if (resultCode != RESULT_OK || data == null || !isUnlocked) return
+        val selected = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) clip.getItemAt(index)?.uri?.let(selected::add)
+        }
+        if (selected.isEmpty()) data.data?.let(selected::add)
+        if (selected.isEmpty()) return
+
         isBusy = true
+        busyMessage = "Encrypting 1 of ${selected.size} selected file(s)…"
         showVault()
         worker.execute {
-            val result = runCatching { vaultStore.encryptIntoVault(contentResolver, uri) }
+            var imported = 0
+            var failed = 0
+            selected.forEachIndexed { index, uri ->
+                runOnUiSafe {
+                    busyMessage = "Encrypting ${index + 1} of ${selected.size} selected file(s)…"
+                }
+                if (runCatching { vaultStore.encryptIntoVault(contentResolver, uri) }.isSuccess) imported++ else failed++
+            }
             runOnUiSafe {
                 isBusy = false
-                if (result.isSuccess) {
-                    toast("File encrypted and added to your vault.")
-                } else {
-                    toast("Could not encrypt this file. Check available storage.")
-                }
+                busyMessage = "Encrypting files…"
                 if (isUnlocked) {
+                    toast("Imported: $imported   Failed: $failed")
                     showVault()
                 }
             }
@@ -1247,6 +1376,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_WAKE_NOTIFICATIONS = 4103
         private const val PICK_FILE_REQUEST = 4102
+        private const val EXPORT_FILE_REQUEST = 4104
         private const val CRASH_PREFS_NAME = "duress_crash_log"
         private const val KEY_LAST_CRASH = "last_crash"
 
