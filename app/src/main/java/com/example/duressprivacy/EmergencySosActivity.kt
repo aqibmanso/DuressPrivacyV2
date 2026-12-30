@@ -88,7 +88,7 @@ class EmergencySosActivity : Activity() {
             setLineSpacing(0f, 1.2f)
         }
         card.addView(modeLabel, params(bottom = 10))
-        card.addView(makeSecondaryButton(this, if (testMode) "Switch to LIVE mode" else "Switch to TEST mode") {
+        card.addView(makeSecondaryButton(this, "Toggle test / live mode") {
             if (testMode) {
                 AlertDialog.Builder(this)
                     .setTitle("Enable live SOS?")
