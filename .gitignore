@@ -9,5 +9,6 @@ captures/
 *.keystore
 *.jks
 *.apk
+!releases/DuressPrivacy-v2.0-debug.apk
 *.aab
 .DS_Store
