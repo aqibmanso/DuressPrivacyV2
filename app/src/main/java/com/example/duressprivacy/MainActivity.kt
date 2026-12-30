@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         appendLine("Duress Privacy error report")
         appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-        appendLine("App: 2.0.1 (build 3)")
+        appendLine("App: 2.1.0 (build 4)")
         appendLine()
         appendLine(android.util.Log.getStackTraceString(error).take(2500))
     }
@@ -755,6 +755,10 @@ class MainActivity : Activity() {
         header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(makeSecondaryButton(this, "Back") { showVault() })
         root.addView(header, matchWrap(bottomMarginDp = 16, context = this))
+
+        root.addView(makePrimaryButton(this, "Emergency SOS Setup") {
+            startActivity(Intent(this, EmergencySosActivity::class.java))
+        }, matchWrap(bottomMarginDp = 14, context = this))
 
         // Device Owner & Full Wipe card
         val wipeCard = makeCard(this, paddingDp = 16)
