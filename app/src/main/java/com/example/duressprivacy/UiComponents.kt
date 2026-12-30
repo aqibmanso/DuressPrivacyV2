@@ -92,26 +92,32 @@ fun rippleRounded(
 )
 
 fun configureSystemBars(window: Window) {
-    @Suppress("DEPRECATION")
-    window.statusBarColor = VaultPalette.bg
-    @Suppress("DEPRECATION")
-    window.navigationBarColor = VaultPalette.bg
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        if (Build.VERSION.SDK_INT < 35) {
-            @Suppress("DEPRECATION")
-            window.setDecorFitsSystemWindows(false)
-        }
-        window.insetsController?.setSystemBarsAppearance(
-            0,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        )
-    } else {
+    runCatching {
         @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        window.statusBarColor = VaultPalette.bg
+    }
+    runCatching {
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = VaultPalette.bg
+    }
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT < 35) {
+                @Suppress("DEPRECATION")
+                window.setDecorFitsSystemWindows(false)
+            }
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
     }
 }
 
@@ -121,26 +127,30 @@ fun applySystemInsets(target: View, baseHorizontalDp: Int = 20, baseVerticalDp: 
     val baseV = ctx.dp(baseVerticalDp)
     target.setPadding(baseH, baseV, baseH, baseV)
     target.setOnApplyWindowInsetsListener { view, insets ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            view.setPadding(
-                baseH + sys.left,
-                baseV + sys.top,
-                baseH + sys.right,
-                baseV + sys.bottom
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            view.setPadding(
-                baseH + insets.systemWindowInsetLeft,
-                baseV + insets.systemWindowInsetTop,
-                baseH + insets.systemWindowInsetRight,
-                baseV + insets.systemWindowInsetBottom
-            )
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                view.setPadding(
+                    baseH + sys.left,
+                    baseV + sys.top,
+                    baseH + sys.right,
+                    baseV + sys.bottom
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    baseH + insets.systemWindowInsetLeft,
+                    baseV + insets.systemWindowInsetTop,
+                    baseH + insets.systemWindowInsetRight,
+                    baseV + insets.systemWindowInsetBottom
+                )
+            }
         }
         insets
     }
-    target.requestApplyInsets()
+    if (target.isAttachedToWindow) {
+        target.requestApplyInsets()
+    }
 }
 
 fun makeCard(context: Context, paddingDp: Int = 16): LinearLayout = LinearLayout(context).apply {

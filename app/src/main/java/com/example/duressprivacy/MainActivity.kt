@@ -52,17 +52,108 @@ class MainActivity : Activity() {
     private var isPickingFile: Boolean = false
     private var isBusy: Boolean = false
 
+    private var defaultCrashHandler: Thread.UncaughtExceptionHandler? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        configureSystemBars(window)
-        vaultStore = VaultStore(this)
-
-        if (vaultStore.isInitialized()) {
-            showLogin()
-        } else {
-            showSetup()
+        val appCtx = applicationContext
+        val crashPrefs = appCtx.getSharedPreferences(CRASH_PREFS_NAME, Context.MODE_PRIVATE)
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        defaultCrashHandler = previousHandler
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                crashPrefs.edit()
+                    .putString(KEY_LAST_CRASH, buildErrorReport(throwable))
+                    .commit()
+            }
+            previousHandler?.uncaughtException(thread, throwable)
         }
+
+        val savedCrash = crashPrefs.getString(KEY_LAST_CRASH, null)
+        if (!savedCrash.isNullOrEmpty()) {
+            showErrorReport(savedCrash, allowContinue = true)
+            return
+        }
+
+        try {
+            runCatching { window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            vaultStore = VaultStore(this)
+
+            if (vaultStore.isInitialized()) {
+                showLogin()
+            } else {
+                showSetup()
+            }
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    configureSystemBars(window)
+                }
+            }
+        } catch (t: Throwable) {
+            showErrorReport(buildErrorReport(t), allowContinue = false)
+        }
+    }
+
+    private fun buildErrorReport(error: Throwable): String = buildString {
+        appendLine("Duress Privacy error report")
+        appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("App: 2.0.1 (build 3)")
+        appendLine()
+        appendLine(android.util.Log.getStackTraceString(error).take(2500))
+    }
+
+    private fun showErrorReport(report: String, allowContinue: Boolean) {
+        val scroll = ScrollView(this).apply { setBackgroundColor(0xFF0B111A.toInt()) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad * 3, pad, pad * 2)
+        }
+        box.addView(TextView(this).apply {
+            text = "App Error Report"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFFFCA5A5.toInt())
+        })
+        box.addView(TextView(this).apply {
+            text = "The previous launch closed unexpectedly. Please screenshot or copy this report so we can fix it."
+            textSize = 14f
+            setTextColor(0xFFE2E8F0.toInt())
+            setPadding(0, 12, 0, 20)
+        })
+        box.addView(Button(this).apply {
+            text = "Copy Error Details"
+            isAllCaps = false
+            setOnClickListener {
+                runCatching {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Duress Privacy Error", report))
+                    Toast.makeText(this@MainActivity, "Copied error details.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        if (allowContinue) {
+            box.addView(Button(this).apply {
+                text = "Dismiss & Try Again"
+                isAllCaps = false
+                setOnClickListener {
+                    getSharedPreferences(CRASH_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().remove(KEY_LAST_CRASH).commit()
+                    recreate()
+                }
+            })
+        }
+        box.addView(TextView(this).apply {
+            text = report
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFFCBD5E1.toInt())
+            setTextIsSelectable(true)
+            setPadding(0, 20, 0, 0)
+        })
+        scroll.addView(box)
+        setContentView(scroll)
     }
 
     override fun onStop() {
@@ -79,6 +170,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        defaultCrashHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
         worker.shutdownNow()
     }
 
@@ -789,7 +881,7 @@ class MainActivity : Activity() {
         specCard.addView(makeKvRow("Auto-Lock", "On app background"), matchWrap(bottomMarginDp = 6, context = this))
         specCard.addView(makeKvRow("Network Access", "None (0 permissions)"), matchWrap(bottomMarginDp = 6, context = this))
         specCard.addView(makeKvRow("Backups / Transfer", "Disabled"), matchWrap(bottomMarginDp = 6, context = this))
-        specCard.addView(makeKvRow("Version", "2.0 (build 2)"), matchWrap())
+        specCard.addView(makeKvRow("Version", "2.0.1 (build 3)"), matchWrap())
         root.addView(specCard, matchWrap(bottomMarginDp = 14, context = this))
 
         // Limitations card
@@ -1046,5 +1138,16 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_FILE_REQUEST = 4102
+        private const val CRASH_PREFS_NAME = "duress_crash_log"
+        private const val KEY_LAST_CRASH = "last_crash"
+
+        private fun buildErrorReport(error: Throwable): String = buildString {
+            appendLine("Duress Privacy error report")
+            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("App: 2.0.1 (build 3)")
+            appendLine()
+            appendLine(android.util.Log.getStackTraceString(error).take(2500))
+        }
     }
 }
