@@ -1,0 +1,1050 @@
+package com.example.duressprivacy
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+
+    private enum class Screen {
+        SETUP,
+        LOGIN,
+        VAULT,
+        SETTINGS,
+        CHANGE_PINS,
+        DECOY
+    }
+
+    private lateinit var vaultStore: VaultStore
+    private val dpm by lazy { getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager }
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private var currentScreen: Screen = Screen.LOGIN
+    private var isUnlocked: Boolean = false
+    private var isPickingFile: Boolean = false
+    private var isBusy: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        configureSystemBars(window)
+        vaultStore = VaultStore(this)
+
+        if (vaultStore.isInitialized()) {
+            showLogin()
+        } else {
+            showSetup()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isUnlocked && !isPickingFile && !isChangingConfigurations) {
+            isUnlocked = false
+            if (vaultStore.isInitialized()) {
+                showLogin()
+            } else {
+                showSetup()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        worker.shutdownNow()
+    }
+
+    @Deprecated("Deprecated in Android 13+; retained for API 26+ without AndroidX")
+    override fun onBackPressed() {
+        when (currentScreen) {
+            Screen.CHANGE_PINS -> showSettings()
+            Screen.SETTINGS -> showVault()
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
+    }
+
+    private fun runOnUiSafe(block: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                block()
+            }
+        }
+    }
+
+    private fun hideKeyboard(view: View? = currentFocus) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val token = view?.windowToken ?: window.decorView.windowToken
+        imm.hideSoftInputFromWindow(token, 0)
+    }
+
+    private fun makeScrollableRoot(centerVertically: Boolean = false): Pair<ScrollView, LinearLayout> {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(VaultPalette.bg)
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (centerVertically) Gravity.CENTER_VERTICAL else Gravity.TOP
+            setBackgroundColor(VaultPalette.bg)
+        }
+        applySystemInsets(inner, baseHorizontalDp = 20, baseVerticalDp = 20)
+        scroll.addView(
+            inner,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return scroll to inner
+    }
+
+    private fun addCenteredHeader(
+        container: LinearLayout,
+        iconRes: Int,
+        eyebrow: String,
+        title: String,
+        subtitle: String
+    ) {
+        container.addView(makeIconCircle(this, iconRes, sizeDp = 64))
+        container.addView(TextView(this).apply {
+            text = eyebrow
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextColor(VaultPalette.accent)
+            gravity = Gravity.CENTER
+        }, matchWrap(topMarginDp = 16, context = this))
+
+        container.addView(TextView(this).apply {
+            text = title
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+            gravity = Gravity.CENTER
+        }, matchWrap(topMarginDp = 4, context = this))
+
+        container.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 14f
+            setTextColor(VaultPalette.textSecondary)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.25f)
+        }, matchWrap(topMarginDp = 6, bottomMarginDp = 20, context = this))
+    }
+
+    private fun makeInlineError(): TextView = TextView(this).apply {
+        textSize = 13f
+        setTextColor(VaultPalette.dangerText)
+        background = roundedDrawable(this@MainActivity, VaultPalette.dangerBg, radiusDp = 10, strokeColor = VaultPalette.dangerStroke)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        visibility = View.GONE
+    }
+
+    private fun makeProgressRow(message: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(10), dp(8), dp(4))
+        visibility = View.GONE
+        addView(ProgressBar(this@MainActivity).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(VaultPalette.accent)
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            marginEnd = dp(10)
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = message
+            textSize = 13f
+            setTextColor(VaultPalette.textSecondary)
+        })
+    }
+
+    private fun showSetup() {
+        currentScreen = Screen.SETUP
+        isUnlocked = false
+        val (scroll, root) = makeScrollableRoot(centerVertically = true)
+
+        addCenteredHeader(
+            root,
+            R.drawable.ic_shield_lock,
+            eyebrow = "DURESS PRIVACY  •  V2.0",
+            title = "Create Secure Vault",
+            subtitle = "Set two different numeric PINs. Keep your emergency duress PIN private."
+        )
+
+        val card = makeCard(this, paddingDp = 18)
+        card.addView(makeFieldLabel(this, "NORMAL PIN (6–32 DIGITS)"), matchWrap())
+        val normalField = makePinField(this, "Enter normal PIN")
+        card.addView(normalField, matchWrap())
+
+        card.addView(makeFieldLabel(this, "CONFIRM NORMAL PIN"), matchWrap(topMarginDp = 6, context = this))
+        val confirmField = makePinField(this, "Re-enter normal PIN")
+        card.addView(confirmField, matchWrap())
+
+        card.addView(View(this).apply {
+            setBackgroundColor(VaultPalette.border)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(6)
+        })
+
+        card.addView(makeFieldLabel(this, "DURESS PIN (6–32 DIGITS)"), matchWrap())
+        val duressField = makePinField(this, "Enter emergency duress PIN", EditorInfo.IME_ACTION_DONE)
+        card.addView(duressField, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "Entering the duress PIN deletes the vault, Keystore key, and app preferences immediately without warning."
+            textSize = 12f
+            setTextColor(VaultPalette.textMuted)
+            setLineSpacing(0f, 1.2f)
+        }, matchWrap(topMarginDp = 8, context = this))
+
+        val errorView = makeInlineError()
+        card.addView(errorView, matchWrap(topMarginDp = 12, context = this))
+
+        val progressRow = makeProgressRow("Deriving salted PIN hashes…")
+        card.addView(progressRow, matchWrap(topMarginDp = 8, context = this))
+
+        lateinit var submitBtn: Button
+        val submitAction = {
+            if (!isBusy) {
+                val n = normalField.text.toString()
+                val c = confirmField.text.toString()
+                val d = duressField.text.toString()
+                val validationError = VaultCrypto.validateSetupPins(n, c, d)
+                if (validationError != null) {
+                    errorView.text = validationError
+                    errorView.visibility = View.VISIBLE
+                } else {
+                    hideKeyboard()
+                    errorView.visibility = View.GONE
+                    isBusy = true
+                    submitBtn.isEnabled = false
+                    normalField.isEnabled = false
+                    confirmField.isEnabled = false
+                    duressField.isEnabled = false
+                    progressRow.visibility = View.VISIBLE
+
+                    val nChars = n.toCharArray()
+                    val dChars = d.toCharArray()
+                    worker.execute {
+                        val saved = runCatching { vaultStore.savePins(nChars, dChars) }
+                        runOnUiSafe {
+                            isBusy = false
+                            if (saved.isSuccess) {
+                                normalField.text.clear()
+                                confirmField.text.clear()
+                                duressField.text.clear()
+                                showLogin()
+                            } else {
+                                submitBtn.isEnabled = true
+                                normalField.isEnabled = true
+                                confirmField.isEnabled = true
+                                duressField.isEnabled = true
+                                progressRow.visibility = View.GONE
+                                errorView.text = "Could not save PINs. Please try again."
+                                errorView.visibility = View.VISIBLE
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        submitBtn = makePrimaryButton(this, "Create Secure Vault", submitAction)
+        duressField.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitAction()
+                true
+            } else {
+                false
+            }
+        }
+        card.addView(submitBtn, matchWrap(topMarginDp = 14, context = this))
+        root.addView(card, matchWrap())
+
+        root.addView(TextView(this).apply {
+            text = "Full-device wipe is OFF by default. Review Device Owner eligibility in Settings after setup. Zero network permissions are requested."
+            textSize = 12f
+            setTextColor(VaultPalette.textMuted)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.25f)
+        }, matchWrap(topMarginDp = 16, context = this))
+
+        setContentView(scroll)
+    }
+
+    private fun showLogin() {
+        currentScreen = Screen.LOGIN
+        isUnlocked = false
+        val (scroll, root) = makeScrollableRoot(centerVertically = true)
+
+        addCenteredHeader(
+            root,
+            R.drawable.ic_lock,
+            eyebrow = "DURESS PRIVACY",
+            title = "Unlock Vault",
+            subtitle = "Enter your numeric PIN to continue."
+        )
+
+        val card = makeCard(this, paddingDp = 18)
+        card.addView(makeFieldLabel(this, "PIN"), matchWrap())
+        val pinField = makePinField(this, "Enter PIN", EditorInfo.IME_ACTION_DONE)
+        card.addView(pinField, matchWrap())
+
+        val errorView = makeInlineError()
+        card.addView(errorView, matchWrap(topMarginDp = 12, context = this))
+
+        val progressRow = makeProgressRow("Verifying PIN…")
+        card.addView(progressRow, matchWrap(topMarginDp = 8, context = this))
+
+        lateinit var unlockBtn: Button
+        val unlockAction = {
+            if (!isBusy) {
+                val raw = pinField.text.toString()
+                if (raw.isEmpty()) {
+                    errorView.text = "Enter your PIN."
+                    errorView.visibility = View.VISIBLE
+                } else {
+                    hideKeyboard()
+                    errorView.visibility = View.GONE
+                    isBusy = true
+                    unlockBtn.isEnabled = false
+                    pinField.isEnabled = false
+                    progressRow.visibility = View.VISIBLE
+
+                    val chars = raw.toCharArray()
+                    pinField.text.clear()
+                    worker.execute {
+                        val result = vaultStore.verifyUnlockPin(chars)
+                        runOnUiSafe {
+                            isBusy = false
+                            when (result) {
+                                UnlockResult.DURESS -> triggerDuress()
+                                UnlockResult.NORMAL -> {
+                                    isUnlocked = true
+                                    showVault()
+                                }
+                                UnlockResult.INVALID -> {
+                                    unlockBtn.isEnabled = true
+                                    pinField.isEnabled = true
+                                    progressRow.visibility = View.GONE
+                                    errorView.text = "Incorrect PIN"
+                                    errorView.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        unlockBtn = makePrimaryButton(this, "Unlock Vault", unlockAction)
+        pinField.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                unlockAction()
+                true
+            } else {
+                false
+            }
+        }
+        card.addView(unlockBtn, matchWrap(topMarginDp = 14, context = this))
+        root.addView(card, matchWrap())
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        chipRow.addView(makeBadge(this, "AES-256-GCM", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
+        chipRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
+        chipRow.addView(makeBadge(this, "PBKDF2 310K", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
+        chipRow.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(1)))
+        chipRow.addView(makeBadge(this, "OFFLINE ONLY", VaultPalette.surface, VaultPalette.border, VaultPalette.textSecondary))
+        root.addView(chipRow, matchWrap(topMarginDp = 18, context = this))
+
+        setContentView(scroll)
+    }
+
+    private fun showVault() {
+        currentScreen = Screen.VAULT
+        val (scroll, root) = makeScrollableRoot(centerVertically = false)
+
+        val items = vaultStore.listVaultItems()
+        val totalEncrypted = items.sumOf { it.encryptedBytes }
+        val summaryText = if (items.isEmpty()) {
+            "No encrypted files stored yet"
+        } else {
+            val noun = if (items.size == 1) "file" else "files"
+            "${items.size} $noun  •  ${VaultCrypto.formatBytes(totalEncrypted)} encrypted"
+        }
+
+        // Top bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "PRIVATE VAULT"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextColor(VaultPalette.accent)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "Encrypted Files"
+            textSize = 24f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = summaryText
+            textSize = 13f
+            setTextColor(VaultPalette.textSecondary)
+        }, matchWrap(topMarginDp = 2, context = this))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(makeSecondaryButton(this, "Lock") {
+            isUnlocked = false
+            showLogin()
+        })
+        root.addView(header, matchWrap(bottomMarginDp = 16, context = this))
+
+        // Action bar
+        val importBtn = makePrimaryButton(this, "＋  Import Private File") {
+            if (!isBusy) chooseFile()
+        }
+        importBtn.isEnabled = !isBusy
+        root.addView(importBtn, matchWrap(bottomMarginDp = 10, context = this))
+
+        root.addView(makeSecondaryButton(this, "Security Settings") {
+            showSettings()
+        }, matchWrap(bottomMarginDp = 14, context = this))
+
+        if (isBusy) {
+            val busyCard = makeCard(this, paddingDp = 14)
+            val row = makeProgressRow("Encrypting file with AES-256-GCM…").apply {
+                visibility = View.VISIBLE
+                setPadding(0, 0, 0, 0)
+            }
+            busyCard.addView(row, matchWrap())
+            root.addView(busyCard, matchWrap(bottomMarginDp = 14, context = this))
+        }
+
+        // Info note
+        val noteCard = makeCard(this, paddingDp = 12).apply {
+            background = roundedDrawable(this@MainActivity, VaultPalette.accentTint, radiusDp = 12, strokeColor = VaultPalette.accentStroke)
+        }
+        noteCard.addView(TextView(this).apply {
+            text = "Files are encrypted before saving inside app-private storage. File preview and export are intentionally excluded in v2.0."
+            textSize = 12f
+            setTextColor(VaultPalette.textSecondary)
+            setLineSpacing(0f, 1.25f)
+        })
+        root.addView(noteCard, matchWrap(bottomMarginDp = 16, context = this))
+
+        // Status chips
+        val wipeEnabled = vaultStore.isFullWipeEnabled()
+        val isOwner = dpm.isDeviceOwnerApp(packageName)
+        val statusLabel = when {
+            wipeEnabled && isOwner -> "FULL WIPE ARMED"
+            wipeEnabled -> "WIPE ON (NO DEVICE OWNER)"
+            else -> "VAULT WIPE ON DURESS"
+        }
+        val statusBg = if (wipeEnabled && isOwner) VaultPalette.dangerBg else VaultPalette.surface
+        val statusStroke = if (wipeEnabled && isOwner) VaultPalette.dangerStroke else VaultPalette.border
+        val statusTextColor = if (wipeEnabled && isOwner) VaultPalette.dangerText else VaultPalette.textSecondary
+
+        val metaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        metaRow.addView(TextView(this).apply {
+            text = "STORED ITEMS"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.textMuted)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        metaRow.addView(makeBadge(this, statusLabel, statusBg, statusStroke, statusTextColor))
+        root.addView(metaRow, matchWrap(bottomMarginDp = 10, context = this))
+
+        if (items.isEmpty()) {
+            val emptyCard = makeCard(this, paddingDp = 24).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            emptyCard.addView(makeIconCircle(this, R.drawable.ic_file_lock, sizeDp = 52))
+            emptyCard.addView(TextView(this).apply {
+                text = "Your vault is empty"
+                textSize = 16f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(VaultPalette.textPrimary)
+                gravity = Gravity.CENTER
+            }, matchWrap(topMarginDp = 14, context = this))
+            emptyCard.addView(TextView(this).apply {
+                text = "Import documents, images, or notes to encrypt them with a non-exportable Android Keystore key."
+                textSize = 13f
+                setTextColor(VaultPalette.textSecondary)
+                gravity = Gravity.CENTER
+                setLineSpacing(0f, 1.25f)
+            }, matchWrap(topMarginDp = 6, context = this))
+            root.addView(emptyCard, matchWrap())
+        } else {
+            val dateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM)
+            items.forEach { item ->
+                val itemCard = makeCard(this, paddingDp = 14)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+
+                row.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_file_lock)
+                    imageTintList = ColorStateList.valueOf(VaultPalette.accent)
+                    background = roundedDrawable(this@MainActivity, VaultPalette.accentTint, radiusDp = 10, strokeColor = VaultPalette.accentStroke)
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                    marginEnd = dp(12)
+                })
+
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                infoCol.addView(TextView(this).apply {
+                    text = item.name
+                    textSize = 15f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    setTextColor(VaultPalette.textPrimary)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                val dateText = dateFormat.format(Date(item.addedAtMillis))
+                infoCol.addView(TextView(this).apply {
+                    text = "${VaultCrypto.formatBytes(item.sizeBytes)}  •  $dateText"
+                    textSize = 12f
+                    setTextColor(VaultPalette.textSecondary)
+                }, matchWrap(topMarginDp = 2, context = this))
+                infoCol.addView(TextView(this).apply {
+                    text = "AES-256-GCM encrypted"
+                    textSize = 11f
+                    setTextColor(VaultPalette.successText)
+                }, matchWrap(topMarginDp = 2, context = this))
+
+                row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(10)
+                })
+                row.addView(makeDangerButton(this, "Delete", compact = true) {
+                    confirmDelete(item)
+                })
+
+                itemCard.addView(row, matchWrap())
+                root.addView(itemCard, matchWrap(bottomMarginDp = 10, context = this))
+            }
+        }
+
+        setContentView(scroll)
+    }
+
+    private fun confirmDelete(item: VaultItem) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete encrypted file?")
+            .setMessage("Permanently remove \"${item.name}\" from your vault?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (vaultStore.deleteItem(item)) {
+                    toast("Encrypted file deleted.")
+                } else {
+                    toast("Could not delete this vault item.")
+                }
+                showVault()
+            }
+            .show()
+    }
+
+    private fun chooseFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        isPickingFile = true
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, PICK_FILE_REQUEST)
+        } catch (_: Exception) {
+            isPickingFile = false
+            toast("No file picker is available on this device.")
+        }
+    }
+
+    @Deprecated("Legacy activity result used for broad Android compatibility without AndroidX")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_FILE_REQUEST) return
+        isPickingFile = false
+        if (resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        if (!isUnlocked) {
+            showLogin()
+            return
+        }
+
+        isBusy = true
+        showVault()
+        worker.execute {
+            val result = runCatching { vaultStore.encryptIntoVault(contentResolver, uri) }
+            runOnUiSafe {
+                isBusy = false
+                if (result.isSuccess) {
+                    toast("File encrypted and added to your vault.")
+                } else {
+                    toast("Could not encrypt this file. Check available storage.")
+                }
+                if (isUnlocked) {
+                    showVault()
+                }
+            }
+        }
+    }
+
+    private fun showSettings() {
+        currentScreen = Screen.SETTINGS
+        val (scroll, root) = makeScrollableRoot(centerVertically = false)
+
+        val owner = dpm.isDeviceOwnerApp(packageName)
+        val wipeEnabled = vaultStore.isFullWipeEnabled()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(this).apply {
+            text = "SECURITY SETTINGS"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextColor(VaultPalette.accent)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "Emergency Protection"
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+        })
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(makeSecondaryButton(this, "Back") { showVault() })
+        root.addView(header, matchWrap(bottomMarginDp = 16, context = this))
+
+        // Device Owner & Full Wipe card
+        val wipeCard = makeCard(this, paddingDp = 16)
+        wipeCard.addView(TextView(this).apply {
+            text = "DEVICE WIPE POLICY"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.textMuted)
+        }, matchWrap(bottomMarginDp = 10, context = this))
+
+        wipeCard.addView(
+            makeStatusRow(
+                "Device Owner",
+                if (owner) "AVAILABLE" else "NOT CONFIGURED",
+                if (owner) VaultPalette.successBg else VaultPalette.warningBg,
+                if (owner) VaultPalette.successStroke else VaultPalette.warningStroke,
+                if (owner) VaultPalette.successText else VaultPalette.warningText
+            ),
+            matchWrap(bottomMarginDp = 8, context = this)
+        )
+
+        wipeCard.addView(
+            makeStatusRow(
+                "Full-Device Wipe",
+                if (wipeEnabled) "ENABLED" else "OFF",
+                if (wipeEnabled) VaultPalette.dangerBg else VaultPalette.surfaceElevated,
+                if (wipeEnabled) VaultPalette.dangerStroke else VaultPalette.border,
+                if (wipeEnabled) VaultPalette.dangerText else VaultPalette.textSecondary
+            ),
+            matchWrap(bottomMarginDp = 12, context = this)
+        )
+
+        wipeCard.addView(TextView(this).apply {
+            text = if (owner) {
+                "Device Owner is active. When enabled, entering the duress PIN asks Android to factory-reset this entire device (irreversible)."
+            } else {
+                "Full-device wipe requires Device Owner provisioning on a factory-reset test device via ADB. Enabling this toggle alone does not grant wipe privileges."
+            }
+            textSize = 13f
+            setTextColor(VaultPalette.textSecondary)
+            setLineSpacing(0f, 1.25f)
+        }, matchWrap(bottomMarginDp = 12, context = this))
+
+        if (!owner) {
+            val adbCmd = "adb shell dpm set-device-owner com.example.duressprivacy/.DuressAdminReceiver"
+            val cmdBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedDrawable(this@MainActivity, VaultPalette.inputBg, radiusDp = 10, strokeColor = VaultPalette.border)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            cmdBox.addView(TextView(this).apply {
+                text = adbCmd
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(VaultPalette.accent)
+            })
+            cmdBox.addView(makeSecondaryButton(this, "Copy ADB Command") {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ADB Device Owner Command", adbCmd))
+                toast("ADB command copied.")
+            }, matchWrap(topMarginDp = 10, context = this))
+            wipeCard.addView(cmdBox, matchWrap(bottomMarginDp = 12, context = this))
+        }
+
+        val toggleBtn = if (wipeEnabled) {
+            makeSecondaryButton(this, "Disable Full-Device Wipe") {
+                vaultStore.setFullWipeEnabled(false)
+                toast("Full-device wipe turned OFF.")
+                showSettings()
+            }
+        } else {
+            makeDangerButton(this, "Enable Full-Device Wipe") {
+                val explanation = if (owner) {
+                    "If the duress PIN is entered, Android will be asked to factory-reset this entire device. This is irreversible. Enable only on a device you own and have backed up."
+                } else {
+                    "This phone is not provisioned as Device Owner. Enabling this preference will not grant reset privileges. Provisioning requires a factory-reset test device and ADB. Save this preference anyway?"
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Enable full-device wipe?")
+                    .setMessage(explanation)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("I understand") { _, _ ->
+                        vaultStore.setFullWipeEnabled(true)
+                        showSettings()
+                    }
+                    .show()
+            }
+        }
+        wipeCard.addView(toggleBtn, matchWrap())
+        root.addView(wipeCard, matchWrap(bottomMarginDp = 14, context = this))
+
+        // PIN management card
+        val pinCard = makeCard(this, paddingDp = 16)
+        pinCard.addView(TextView(this).apply {
+            text = "ACCESS CREDENTIALS"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.textMuted)
+        }, matchWrap(bottomMarginDp = 8, context = this))
+        pinCard.addView(TextView(this).apply {
+            text = "Rotate both your normal unlock PIN and emergency duress PIN. Both are stored solely as salted PBKDF2-HMAC-SHA256 digests."
+            textSize = 13f
+            setTextColor(VaultPalette.textSecondary)
+            setLineSpacing(0f, 1.25f)
+        }, matchWrap(bottomMarginDp = 12, context = this))
+        pinCard.addView(makePrimaryButton(this, "Change PINs") { showChangePins() }, matchWrap())
+        root.addView(pinCard, matchWrap(bottomMarginDp = 14, context = this))
+
+        // Security profile card
+        val specCard = makeCard(this, paddingDp = 16)
+        specCard.addView(TextView(this).apply {
+            text = "SECURITY PROFILE"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.textMuted)
+        }, matchWrap(bottomMarginDp = 10, context = this))
+        specCard.addView(makeKvRow("File Encryption", "AES-256-GCM"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Key Storage", "Android Keystore"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("PIN KDF", "PBKDF2-SHA256 (310k)"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Screen Capture", "Blocked (FLAG_SECURE)"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Auto-Lock", "On app background"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Network Access", "None (0 permissions)"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Backups / Transfer", "Disabled"), matchWrap(bottomMarginDp = 6, context = this))
+        specCard.addView(makeKvRow("Version", "2.0 (build 2)"), matchWrap())
+        root.addView(specCard, matchWrap(bottomMarginDp = 14, context = this))
+
+        // Limitations card
+        val limCard = makeCard(this, paddingDp = 16)
+        limCard.addView(TextView(this).apply {
+            text = "IMPORTANT LIMITATIONS"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setTextColor(VaultPalette.warningText)
+        }, matchWrap(bottomMarginDp = 8, context = this))
+        limCard.addView(TextView(this).apply {
+            text = "• Protects only this app; cannot replace Android's lock-screen PIN.\n" +
+                "• Original files in Downloads, Gallery, SD cards, or cloud backups are not erased.\n" +
+                "• Flash storage wear-leveling prevents forensic erasure guarantees.\n" +
+                "• Prototype build — conduct independent review before storing sensitive material."
+            textSize = 12.5f
+            setTextColor(VaultPalette.textSecondary)
+            setLineSpacing(0f, 1.35f)
+        })
+        root.addView(limCard, matchWrap())
+
+        setContentView(scroll)
+    }
+
+    private fun showChangePins() {
+        currentScreen = Screen.CHANGE_PINS
+        val (scroll, root) = makeScrollableRoot(centerVertically = false)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(this).apply {
+            text = "ACCESS CREDENTIALS"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextColor(VaultPalette.accent)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "Change PINs"
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+        })
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(makeSecondaryButton(this, "Cancel") { showSettings() })
+        root.addView(header, matchWrap(bottomMarginDp = 16, context = this))
+
+        val card = makeCard(this, paddingDp = 18)
+        card.addView(makeFieldLabel(this, "CURRENT NORMAL PIN"), matchWrap())
+        val currentField = makePinField(this, "Enter current normal PIN")
+        card.addView(currentField, matchWrap())
+
+        card.addView(View(this).apply {
+            setBackgroundColor(VaultPalette.border)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(6)
+        })
+
+        card.addView(makeFieldLabel(this, "NEW NORMAL PIN (6–32 DIGITS)"), matchWrap())
+        val newNormalField = makePinField(this, "Enter new normal PIN")
+        card.addView(newNormalField, matchWrap())
+
+        card.addView(makeFieldLabel(this, "CONFIRM NEW NORMAL PIN"), matchWrap(topMarginDp = 6, context = this))
+        val confirmNormalField = makePinField(this, "Re-enter new normal PIN")
+        card.addView(confirmNormalField, matchWrap())
+
+        card.addView(makeFieldLabel(this, "NEW DURESS PIN (6–32 DIGITS)"), matchWrap(topMarginDp = 10, context = this))
+        val newDuressField = makePinField(this, "Enter new duress PIN")
+        card.addView(newDuressField, matchWrap())
+
+        card.addView(makeFieldLabel(this, "CONFIRM NEW DURESS PIN"), matchWrap(topMarginDp = 6, context = this))
+        val confirmDuressField = makePinField(this, "Re-enter new duress PIN", EditorInfo.IME_ACTION_DONE)
+        card.addView(confirmDuressField, matchWrap())
+
+        val errorView = makeInlineError()
+        card.addView(errorView, matchWrap(topMarginDp = 12, context = this))
+
+        val progressRow = makeProgressRow("Updating PIN hashes…")
+        card.addView(progressRow, matchWrap(topMarginDp = 8, context = this))
+
+        val allFields = listOf(currentField, newNormalField, confirmNormalField, newDuressField, confirmDuressField)
+        lateinit var saveBtn: Button
+        val saveAction = {
+            if (!isBusy) {
+                val cur = currentField.text.toString()
+                val n = newNormalField.text.toString()
+                val cn = confirmNormalField.text.toString()
+                val d = newDuressField.text.toString()
+                val cd = confirmDuressField.text.toString()
+
+                val validationError = when {
+                    cur.isEmpty() -> "Enter your current normal PIN."
+                    else -> VaultCrypto.validateChangePins(n, cn, d, cd)
+                }
+                if (validationError != null) {
+                    errorView.text = validationError
+                    errorView.visibility = View.VISIBLE
+                } else {
+                    hideKeyboard()
+                    errorView.visibility = View.GONE
+                    isBusy = true
+                    saveBtn.isEnabled = false
+                    allFields.forEach { it.isEnabled = false }
+                    progressRow.visibility = View.VISIBLE
+
+                    val curChars = cur.toCharArray()
+                    val nChars = n.toCharArray()
+                    val dChars = d.toCharArray()
+                    worker.execute {
+                        val validCurrent = vaultStore.verifyNormalPin(curChars)
+                        val saved = if (validCurrent) {
+                            runCatching { vaultStore.savePins(nChars, dChars) }.isSuccess
+                        } else {
+                            nChars.fill('\u0000')
+                            dChars.fill('\u0000')
+                            false
+                        }
+                        runOnUiSafe {
+                            isBusy = false
+                            when {
+                                !validCurrent -> {
+                                    saveBtn.isEnabled = true
+                                    allFields.forEach { it.isEnabled = true }
+                                    progressRow.visibility = View.GONE
+                                    currentField.text.clear()
+                                    errorView.text = "Current normal PIN is incorrect."
+                                    errorView.visibility = View.VISIBLE
+                                }
+                                saved -> {
+                                    allFields.forEach { it.text.clear() }
+                                    toast("PINs updated.")
+                                    showSettings()
+                                }
+                                else -> {
+                                    saveBtn.isEnabled = true
+                                    allFields.forEach { it.isEnabled = true }
+                                    progressRow.visibility = View.GONE
+                                    errorView.text = "Could not update PINs. Please try again."
+                                    errorView.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        saveBtn = makePrimaryButton(this, "Save New PINs", saveAction)
+        confirmDuressField.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveAction()
+                true
+            } else {
+                false
+            }
+        }
+        card.addView(saveBtn, matchWrap(topMarginDp = 14, context = this))
+        root.addView(card, matchWrap())
+
+        setContentView(scroll)
+    }
+
+    private fun triggerDuress() {
+        isUnlocked = false
+        if (vaultStore.isFullWipeEnabled() && dpm.isDeviceOwnerApp(packageName)) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    dpm.wipeDevice(0)
+                } else {
+                    @Suppress("DEPRECATION")
+                    dpm.wipeData(0)
+                }
+                return
+            } catch (_: Exception) {
+                // Fall back to app-vault erasure if Android rejects the device wipe.
+            }
+        }
+        worker.execute {
+            vaultStore.wipeVaultAndKeys()
+            runOnUiSafe { showDecoyScreen() }
+        }
+    }
+
+    /**
+     * Neutral empty state shown after vault erasure; intentionally omits any
+     * destructive warning or reference to duress mode.
+     */
+    private fun showDecoyScreen() {
+        currentScreen = Screen.DECOY
+        val (scroll, root) = makeScrollableRoot(centerVertically = true)
+
+        addCenteredHeader(
+            root,
+            R.drawable.ic_shield_lock,
+            eyebrow = "DURESS PRIVACY",
+            title = "Private Vault",
+            subtitle = "No saved items yet."
+        )
+
+        val card = makeCard(this, paddingDp = 18)
+        card.addView(TextView(this).apply {
+            text = "Get started by setting up your vault."
+            textSize = 14f
+            setTextColor(VaultPalette.textSecondary)
+            gravity = Gravity.CENTER
+        }, matchWrap(bottomMarginDp = 14, context = this))
+        card.addView(makePrimaryButton(this, "Continue") { showSetup() }, matchWrap())
+        root.addView(card, matchWrap())
+
+        setContentView(scroll)
+    }
+
+    private fun makeStatusRow(
+        label: String,
+        badgeText: String,
+        badgeBg: Int,
+        badgeStroke: Int,
+        badgeTextColor: Int
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(this@MainActivity).apply {
+            text = label
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(makeBadge(this@MainActivity, badgeText, badgeBg, badgeStroke, badgeTextColor))
+    }
+
+    private fun makeKvRow(label: String, value: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(this@MainActivity).apply {
+            text = label
+            textSize = 13f
+            setTextColor(VaultPalette.textMuted)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(TextView(this@MainActivity).apply {
+            text = value
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(VaultPalette.textPrimary)
+        })
+    }
+
+    private fun toast(message: String) =
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    companion object {
+        private const val PICK_FILE_REQUEST = 4102
+    }
+}

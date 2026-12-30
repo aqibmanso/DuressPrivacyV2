@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Duress Privacy</string>
+    <string name="admin_label">Duress Privacy Admin</string>
+    <string name="admin_description">Device management policy receiver for an owner-authorized device wipe.</string>
+</resources>
