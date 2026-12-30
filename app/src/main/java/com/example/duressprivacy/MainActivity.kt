@@ -814,12 +814,13 @@ class MainActivity : Activity() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420)))
         } else if (item.mimeType.startsWith("video/")) {
-            video = VideoView(this)
+            val videoView = VideoView(this)
+            video = videoView
             val controls = MediaController(this)
-            controls.setAnchorView(video)
-            video!!.setMediaController(controls)
-            video!!.setVideoPath(file.absolutePath)
-            content.addView(video, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+            controls.setAnchorView(videoView)
+            videoView.setMediaController(controls)
+            videoView.setVideoPath(file.absolutePath)
+            content.addView(videoView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
         }
         val dialog = AlertDialog.Builder(this)
             .setView(content)
