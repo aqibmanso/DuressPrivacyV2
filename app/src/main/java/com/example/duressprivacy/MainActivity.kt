@@ -1245,7 +1245,8 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     companion object {
-        private const val REQUEST_WAKE_NOTIFICATIONS = 4103\n        private const val PICK_FILE_REQUEST = 4102
+        private const val REQUEST_WAKE_NOTIFICATIONS = 4103
+        private const val PICK_FILE_REQUEST = 4102
         private const val CRASH_PREFS_NAME = "duress_crash_log"
         private const val KEY_LAST_CRASH = "last_crash"
 
