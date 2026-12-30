@@ -1,6 +1,6 @@
 # Duress Privacy v2 — Android App
 
-An offline-only Android privacy vault written in Kotlin with dual PINs (normal and duress), AES-256-GCM encryption backed by Android Keystore, and optional Device Owner full-device wipe.
+An Android privacy vault written in Kotlin with dual PINs (normal and duress), AES-256-GCM encryption backed by Android Keystore, a test-first one-shot emergency SOS screen, and optional Device Owner full-device wipe.
 
 ## Features
 - **Dual numeric PINs (6–32 digits)** — separate normal unlock PIN and emergency duress PIN.
@@ -12,7 +12,7 @@ An offline-only Android privacy vault written in Kotlin with dual PINs (normal a
 - **Dedicated Change PINs screen** — validates current normal PIN and confirmations for both new PINs inline without dismissing on error.
 - **Privacy hardening** — `FLAG_SECURE` blocks screenshots/recents thumbnails, auto-locks when backgrounded, zero network permissions, and disabled backups (`allowBackup="false"`, `fullBackupContent="false"`, Android 12+ `dataExtractionRules`).
 - **Duress response** — deletes the vault directory, app cache, Keystore AES key, and all preferences (including PIN verifiers and filenames), then shows a neutral decoy state.
-- **Optional full-device wipe (OFF by default)** — only invoked if the app is provisioned as Device Owner.
+- **Emergency SOS (v2.1)** — one trusted SMS contact and a custom message are encrypted with an Android Keystore AES-256-GCM key. Test mode is enabled by default and only previews the message. Live mode requires an explicit confirmation and Android SMS permission; it can attach the last-known location, timestamp, and battery level.\n- **Optional full-device wipe (OFF by default)** — only invoked if the app is provisioned as Device Owner.
 
 ## Build & Test
 Requires JDK 17+ and Android SDK 35 (the included Gradle wrapper fetches Gradle 8.10.2).
@@ -31,13 +31,13 @@ Requires JDK 17+ and Android SDK 35 (the included Gradle wrapper fetches Gradle 
 Output APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 - **Application ID**: `com.example.duressprivacy`
-- **Version**: `2.0` (`versionCode = 2`)
+- **Version**: `2.1.0` (`versionCode = 4`)
 - **Minimum Android**: 8.0 (API 26)
 - **Target SDK**: 35 (Android 15 edge-to-edge insets handled)
 
 ## Project Structure
 - `app/src/main/java/com/example/duressprivacy/VaultCrypto.kt` — pure JVM PBKDF2 derivation, verification, PIN validation, filename sanitization, and byte formatting.
-- `app/src/main/java/com/example/duressprivacy/VaultStore.kt` — Android Keystore key lifecycle, atomic AES-256-GCM encryption, vault listing/deletion, and wipe logic.
+- `app/src/main/java/com/example/duressprivacy/VaultStore.kt` — Android Keystore key lifecycle, atomic AES-256-GCM encryption, vault listing/deletion, and wipe logic.\n- `app/src/main/java/com/example/duressprivacy/EmergencySosStore.kt` — encrypted trusted-contact and SOS preference storage.\n- `app/src/main/java/com/example/duressprivacy/EmergencySosActivity.kt` — test-first SOS configuration, preview, permission-gated one-shot SMS.
 - `app/src/main/java/com/example/duressprivacy/UiComponents.kt` — dark slate design system, `dp` scaling, masked PIN inputs, ripple buttons, badges, cards, and edge-to-edge window inset handling.
 - `app/src/main/java/com/example/duressprivacy/MainActivity.kt` — Setup, Login, Vault, Settings, Change PINs, and neutral Decoy screens with `FLAG_SECURE` and auto-lock.
 - `app/src/main/java/com/example/duressprivacy/DuressAdminReceiver.kt` — `DeviceAdminReceiver` for optional owner-authorized wipe.
@@ -61,5 +61,5 @@ On Android 14+ (API 34+), the app calls `DevicePolicyManager.wipeDevice(0)` when
 - Deleting the Keystore key makes encrypted vault files unreadable, then the app deletes those files. Flash storage wear-leveling means forensic erasure guarantees cannot be promised.
 - This app does not erase original files from Downloads, Gallery, SD cards, other apps, cloud backups, or synced services.
 - If the phone is already unlocked, a person with access to the app process or a compromised/rooted device may bypass app-level controls. Use Android's strong screen lock and device encryption too.
-- A normal app can be force-stopped or uninstalled. Device Owner mode changes management privileges and is a major device-management commitment.
+- Emergency SOS is user-triggered from inside the app only. It does not monitor the Android lock screen or automatically trigger when the duress PIN is entered.\n- Location is the best available last-known Android location; it may be missing or stale. This version does not guarantee a fresh GPS fix or five-minute background updates.\n- SMS delivery is not guaranteed and may incur carrier charges. Android may restrict SMS permissions for Play-distributed apps. No email sending is included in v2.1.\n- A normal app can be force-stopped or uninstalled. Device Owner mode changes management privileges and is a major device-management commitment.
 - Conduct independent security review and device testing before storing sensitive material.
