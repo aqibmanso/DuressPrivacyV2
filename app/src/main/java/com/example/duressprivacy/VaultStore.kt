@@ -162,7 +162,8 @@ class VaultStore(context: Context) {
                             totalPlainBytes += read
                         }
                     }
-                    raw.fd.sync()
+                    // CipherOutputStream.close() finalizes AES-GCM and closes the underlying stream.
+                    // Do not access raw.fd after that close; doing so fails every import.
                 }
             }
 
